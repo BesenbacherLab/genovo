@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "genovo"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "bigdecimal",
@@ -187,7 +187,7 @@ dependencies = [
 
 [[package]]
 name = "mutexpect"
-version = "0.2.8"
+version = "0.3.0"
 dependencies = [
  "pattern_partition_prediction",
  "serde",
