@@ -406,19 +406,6 @@ fn option_errors() {
         "--id",
         IDS[0],
         "--loftee",
-        "--filter-plof",
-    ]);
-    assert!(!o.status.success());
-    let o = run(&[
-        "--action",
-        "possible_mutations",
-        "--gff3",
-        GFF3,
-        "--genome",
-        GENOME,
-        "--id",
-        IDS[0],
-        "--loftee",
         "--loftee-gerp-cutoff",
         "x",
     ]);

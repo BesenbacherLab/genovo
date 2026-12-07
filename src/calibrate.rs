@@ -380,7 +380,6 @@ pub fn collect_units(
             radius,
             false,
             false,
-            false,
             |site| -> Result<()> {
                 if !site
                     .mutations

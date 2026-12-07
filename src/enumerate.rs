@@ -28,7 +28,6 @@ pub fn enumerate_possible_mutations(
     filter_for_id: Option<&str>,
     include_intronic : bool,
     include_unknown : bool,
-    filter_plof : bool,
     loftee: Option<&Loftee>,
 ) -> Result<PossibleMutations> {
     let mut result = HashMap::new();
@@ -54,7 +53,7 @@ pub fn enumerate_possible_mutations(
                 continue;
             }
         };
-        match possible_mutations_by_position(&seq, &annotation, mutation_rates, indel_mutation_rates, drop_nan, include_intronic, include_unknown, filter_plof) {
+        match possible_mutations_by_position(&seq, &annotation, mutation_rates, indel_mutation_rates, drop_nan, include_intronic, include_unknown) {
             Ok(events) => {
                 let mut mutations = Vec::with_capacity(events.len());
                 for (position, mut event) in events {
@@ -166,7 +165,6 @@ pub fn write_possible_mutations<W: Write>(
     filter_for_id: Option<&str>,
     include_intronic: bool,
     include_unknown: bool,
-    filter_plof: bool,
     probabilities: Option<&SiteProbabilities>,
     loftee: Option<&Loftee>,
 ) -> Result<()> {
@@ -202,7 +200,6 @@ pub fn write_possible_mutations<W: Write>(
             radius,
             include_intronic,
             include_unknown,
-            filter_plof,
             |site| -> Result<()> {
                 let out = &mut lines;
                 let point_rates = match probabilities {

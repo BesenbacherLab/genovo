@@ -441,47 +441,41 @@ fn possible_mutation_probabilities_sum_to_the_expected_counts() {
         "# genovo calibration v1\n# S_snv\t5000\n# S_indel\t3000\n# n_min\t100\nan\th\n1000\t0.2\n6000\t1\n",
     )
     .unwrap();
-    for plof in [false, true] {
-        let mut extra = vec!["--calibration", p(&calibration), "--allele-numbers", p(&an)];
-        if plof {
-            extra.push("--filter-plof");
-        }
-        let o = run_all(&out_dir(&format!("genovo_an_site_probabilities_{}", plof)), &extra);
-        let mut args = vec!["--action", "possible_mutations", "--gff3", GFF3, "--genome", GENOME, "--id", ID];
-        args.extend(model());
-        args.extend(&extra);
-        let sites = stdout(&args);
-        let sums = summed_site_probabilities(&sites);
-        // columns 9 and 10: allele number and model rate, with
-        // p = 1 - (1 - r)^(S h(n)) for the calibration above
-        let h = |n: f64| if n <= 1000.0 { 0.2 } else if n >= 6000.0 { 1.0 } else { 0.2 + 0.8 * (n - 1000.0) / 5000.0 };
-        for line in sites.lines() {
-            let f: Vec<&str> = line.split('\t').collect();
-            let (p_site, n, r): (f64, f64, f64) = (f[7].parse().unwrap(), f[8].parse().unwrap(), f[9].parse().unwrap());
-            assert!(n >= 100.0, "masked site written: {}", line);
-            let s = if f[3].len() == 1 { 5000.0 } else { 3000.0 };
-            let p = -(s * h(n) * (-r).ln_1p()).exp_m1();
-            assert!((p - p_site).abs() <= 1e-5 * p, "{}: expected p = {}", line, p);
-        }
-
-        let mut lines = o.expected.lines();
-        let header: Vec<&str> = lines.next().unwrap().split('\t').collect();
-        let values: Vec<&str> = lines.next().unwrap().split('\t').collect();
-        assert_eq!(values[0], ID);
-        for (name, value) in header.iter().zip(&values).skip(1) {
-            let expected: f64 = value.parse().unwrap();
-            let summed = sums.get(*name).copied().unwrap_or(0.0);
-            assert!(
-                (expected - summed).abs() <= 1e-5 * expected.max(1e-12),
-                "filter_plof={} {}: expected {} but the sites sum to {}",
-                plof,
-                name,
-                expected,
-                summed
-            );
-        }
-        assert!(sums["nonsense"] > 0.0 && sums["frameshift_indel"] > 0.0);
+    let extra = vec!["--calibration", p(&calibration), "--allele-numbers", p(&an)];
+    let o = run_all(&out_dir("genovo_an_site_probabilities_run"), &extra);
+    let mut args = vec!["--action", "possible_mutations", "--gff3", GFF3, "--genome", GENOME, "--id", ID];
+    args.extend(model());
+    args.extend(&extra);
+    let sites = stdout(&args);
+    let sums = summed_site_probabilities(&sites);
+    // columns 9 and 10: allele number and model rate, with
+    // p = 1 - (1 - r)^(S h(n)) for the calibration above
+    let h = |n: f64| if n <= 1000.0 { 0.2 } else if n >= 6000.0 { 1.0 } else { 0.2 + 0.8 * (n - 1000.0) / 5000.0 };
+    for line in sites.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        let (p_site, n, r): (f64, f64, f64) = (f[7].parse().unwrap(), f[8].parse().unwrap(), f[9].parse().unwrap());
+        assert!(n >= 100.0, "masked site written: {}", line);
+        let s = if f[3].len() == 1 { 5000.0 } else { 3000.0 };
+        let p = -(s * h(n) * (-r).ln_1p()).exp_m1();
+        assert!((p - p_site).abs() <= 1e-5 * p, "{}: expected p = {}", line, p);
     }
+
+    let mut lines = o.expected.lines();
+    let header: Vec<&str> = lines.next().unwrap().split('\t').collect();
+    let values: Vec<&str> = lines.next().unwrap().split('\t').collect();
+    assert_eq!(values[0], ID);
+    for (name, value) in header.iter().zip(&values).skip(1) {
+        let expected: f64 = value.parse().unwrap();
+        let summed = sums.get(*name).copied().unwrap_or(0.0);
+        assert!(
+            (expected - summed).abs() <= 1e-5 * expected.max(1e-12),
+            "{}: expected {} but the sites sum to {}",
+            name,
+            expected,
+            summed
+        );
+    }
+    assert!(sums["nonsense"] > 0.0 && sums["frameshift_indel"] > 0.0);
     // Without a model: no probability column, the masked sites are kept.
     let without = stdout(&["--action", "possible_mutations", "--gff3", GFF3, "--genome", GENOME, "--id", ID]);
     assert!(without.lines().all(|l| l.split('\t').count() == 7));

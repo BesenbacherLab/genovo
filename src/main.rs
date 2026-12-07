@@ -423,16 +423,11 @@ fn main() -> Result<()> {
              .help("Exclude entrences from gff file that to no include the tag TAG")
              .takes_value(true)
              .multiple(true))
-        .arg(Arg::with_name("filter-plof")
-             .long("--filter-plof")
-             .help("filter putative LoF variants. (50 bp rule)"))
         .arg(Arg::with_name("loftee")
              .long("loftee")
-             .conflicts_with("filter-plof")
              .help("Label putative loss-of-function mutations (nonsense, frameshift, splice site) high (HC) or low confidence (LC) with the filters of LOFTEE that gnomAD v4.1 applies: END_TRUNC (needs --gerp), SMALL_INTRON, 5UTR_SPLICE and 3UTR_SPLICE. possible_mutations and classify write the labels; the mutation types are unchanged"))
         .arg(Arg::with_name("loftee-filter")
              .long("loftee-filter")
-             .conflicts_with("filter-plof")
              .help("As --loftee, and count low-confidence (LC) LoF mutations as Unknown in enumerate, possible_mutations and classify, i.e. only high-confidence LoF mutations as in gnomAD's pLoF counts"))
         .arg(Arg::with_name("gerp")
              .long("gerp")
@@ -464,7 +459,6 @@ fn main() -> Result<()> {
         .parse()?;
     let include_intronic = matches.occurrences_of("include-intronic") > 0;
     let include_unknown = matches.occurrences_of("include-unknown") > 0;
-    let filter_plof = matches.occurrences_of("filter-plof") > 0;
   
     let seed: u64 = match matches.value_of("seed") {
         Some(s) => s
@@ -599,7 +593,6 @@ fn main() -> Result<()> {
                 id,
                 include_intronic,
                 include_unknown,
-                filter_plof,
                 loftee_settings(&matches, &regions)?,
             )?;
 
@@ -641,7 +634,6 @@ fn main() -> Result<()> {
             id,
             include_intronic,
             include_unknown,
-            filter_plof,
             probabilities.as_ref(),
             loftee_settings(&matches, &regions)?,
         )?;
@@ -713,7 +705,6 @@ fn main() -> Result<()> {
                 require_initialization(&regions, "--genomic-regions")?,
                 require_initialization(&ref_genome, "--genome")?,
                 id,
-                filter_plof,
                 site_scaling(&matches, &regions, include_intronic, scaling_factor)?,
                 loftee_settings(&matches, &regions)?,
             )?;

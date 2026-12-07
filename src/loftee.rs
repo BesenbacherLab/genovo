@@ -186,8 +186,7 @@ impl Loftee {
     }
 
     /// The mutation type a variant of type `t` is counted as: with filtering,
-    /// a low-confidence LoF variant is `Unknown` (as `--filter-plof` does with
-    /// the variants it filters).
+    /// a low-confidence LoF variant is `Unknown`.
     pub fn counted_type(&self, t: MutationType, assessment: Option<&Assessment>) -> MutationType {
         match assessment {
             Some(a) if self.filter && !a.is_high_confidence() => MutationType::Unknown,

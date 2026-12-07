@@ -364,7 +364,7 @@ Options:
   types are unchanged.
 * `--loftee-filter`: as `--loftee`, and count the low-confidence (LC) mutations
   as `Unknown` in `enumerate`, `possible_mutations` and `classify`, i.e. LoF
-  counts are high confidence only. Conflicts with `--filter-plof`.
+  counts are high confidence only.
 * `--gerp FILE`: GERP++ rejected-substitution scores per site (layout as
   `--allele-numbers`: `chrom pos score` or `chrom:pos score`, 1-based, sorted;
   only the exon sites are read), e.g. from LOFTEE's
@@ -395,7 +395,7 @@ Writes every possible mutation of every transcript to STDOUT, one tab-separated 
 |10|only with `--point-mutation-probabilities`: the per-generation rate of the model, before scaling|
 |last two|only with `--loftee` or `--loftee-filter`: LOFTEE's label of LoF mutations (`HC`, or `LC:` and the filters; `.` for other mutations) and the numbers the filters are based on (`GERP_DIST`, `BP_DIST`, `DIST_FROM_LAST_EXON`, `50_BP_RULE`, `INTRON_SIZE`, as in LOFTEE's `LoF_info`), see [LoF confidence](#lof-confidence-loftees-filters)|
 
-The same mutations are considered as in `enumerate`, with the same filters (`--include-intronic`, `--include-unknown`, `--filter-plof`, `--id`).
+The same mutations are considered as in `enumerate`, with the same filters (`--include-intronic`, `--include-unknown`, `--loftee-filter`, `--id`).
 The sequence context has the k-mer size of the `--point-mutation-probabilities` model if one is given, and is 9 bases otherwise.
 
 With `--point-mutation-probabilities` (and `--indel-mutation-probabilities` for indels), columns 8–10 are written; column 8 holds the probability of each mutation after `--scaling-factor` or `--calibration` and `--allele-numbers`, and the mutations that `enumerate` leaves out are not written (masked sites, undefined rates, indels without an indel model). Summed per transcript and mutation type, the probabilities are the expected numbers of `expect`, so the expected number of mutations in any subset of sites (e.g. by position in the coding sequence) is the sum over those sites.

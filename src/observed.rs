@@ -148,7 +148,6 @@ pub fn classify_mutations(
     annotations: &[mutexpect::SeqAnnotation],
     genome: &TwoBitFile,
     filter_for_id: Option<&str>,
-    filter_plof : bool,
     scaling: &SiteScaling,
     loftee: Option<&Loftee>,
 ) -> Result<Vec<Mutation>> {
@@ -219,7 +218,6 @@ pub fn classify_mutations(
                                 &sequence_context,
                                 mutation.alt_base().expect("point mutation"),
                                 &overlapping_cds,
-                                filter_plof,
                             );
                         }
                     }
