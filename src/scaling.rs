@@ -337,15 +337,6 @@ mod tests {
     use mutexpect::interval::Interval;
     use mutexpect::{Phase, SeqAnnotation, Strand, CDS};
 
-    /// The formula `enumerate` used before.
-    fn old_formula(r: f32, s: f32) -> f32 {
-        if s == 1.0 {
-            return r;
-        }
-        let x: f64 = 1.0 - (r as f64);
-        (1.0 - x.powf(s as f64)) as f32
-    }
-
     /// Independent reference for small r: series for ln(1 − r) and expm1.
     fn reference(r: f64, s: f64) -> f64 {
         let log1m: f64 = -(1..30).map(|k| r.powi(k) / k as f64).sum::<f64>();
