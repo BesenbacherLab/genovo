@@ -66,8 +66,11 @@ If you are concerned about space usage you can also specify a `.gz` file extensi
 If the parameter `--id ID` is passed, then only the transcripts with the id `ID` will be processed
 and all other transcripts will be ignored.
 This is useful for parallel execution. You can launch a separate job for each transcript.
-Please note that `--id` only accepts a single ID. Multiple IDs are not supported.
+Please note that `--id` only accepts a single ID; use `--transcripts FILE` for several.
 You can always combine the `--id` option with any other option.
+
+`--transcripts FILE` keeps only the transcripts listed in FILE (the first word of each line; empty lines and text after `#` are ignored; may be gzipped), from `--gff3` or `--genomic-regions`, in any action.
+How many of the listed transcripts were found (and examples of those that were not) is reported on STDERR.
 
 
 ### Running the whole pipeline on a test data set
@@ -126,14 +129,44 @@ The file must also be sorted so that all exons and CDS regions are listed after 
 
 Some example gff3 files can be obtained from [GENCODE](https://www.gencodegenes.org/human/)
 
+Without `--transcripts`, transform keeps the transcripts whose `gene_type` and `transcript_type` are both `protein_coding` (GENCODE's attributes, which every row except the genes must have) and that have a CDS; `--required-tag TAG` (e.g. `MANE_Select`) keeps only those whose `tag` attribute includes TAG.
+With `--transcripts FILE`, transform keeps exactly the listed transcripts (by their `ID`), whatever their types, and the type attributes need not be in the file, so annotations from other sources (e.g. lifted over to another assembly) can be used; `--required-tag` still applies.
+
 It is highly recommended that you only use annotations that contain exclusively coding transcripts.
 The results for non-coding transcripts are a lot less informative.
+
+##### Transcript checks
+
+With `--genome`, `--transcript-qc FILE` checks each transcript's coding sequence (the CDS rows, which include the stop codon as in GENCODE's GFF3) against the genome, and `--drop-failed-transcripts` leaves out the transcripts that fail a check, in transform's output (`--genomic-regions`, `--regions-bed`) and in every other step.
+An annotation lifted over to another assembly, or an assembly error in a gene, can leave a coding sequence that is no longer an open reading frame; genovo would still classify its mutations codon by codon, so for example a frame shifted by one base turns synonymous sites into missense sites.
+Both options work in any action, with `--gff3` or `--genomic-regions` (`--action transform --genomic-regions R --genome G --transcript-qc FILE` only writes the report).
+The checks:
+
+|check|fails when|
+|---|---|
+|`no_cds`|the transcript has no CDS|
+|`not_in_genome`|the chromosome is not in the genome, or the transcript extends past its end|
+|`cds_outside_exons`|a CDS is not inside an exon|
+|`N`|the coding sequence has a base other than A, C, G or T|
+|`start`|the first codon is not ATG, or the first CDS has phase 1 or 2 (an incomplete 5' end)|
+|`frame`|the length of the coding sequence is not a multiple of 3|
+|`stop`|the last codon is not a stop codon (TAA, TAG, TGA)|
+|`internal_stop`|there is a stop codon before the last codon|
+
+The report has one row per transcript: transcript, chromosome, strand, cds_length, checks (`pass`, or the failed checks separated by commas) and noncanonical_introns, the number of introns whose ends are not GT-AG, GC-AG or AT-AC (or that are shorter than 4 bases); non-canonical introns don't make a transcript fail.
+A summary is written to STDERR.
+
+Some transcripts fail for biological or annotation reasons: selenoproteins (GENCODE tag `seleno`) have an internal TGA codon, some genes start with another codon (tag `non_ATG_start`) and some transcripts are incomplete (`cds_start_NF`, `mRNA_start_NF`).
+GENCODE's GFF3 also leaves the bases of a stop codon that lie in the next exon out of the CDS, so such transcripts fail `frame` and `stop` (in the chr22 test data 9 of 814 transcripts fail: 4 selenoproteins, 3 starts and 2 split stop codons).
 
 ##### parameters
 
 |parameter        |input/output|description|
 |---|---|---|
 |--gff3           |input |The GFF3 annotation file that contains transcript, exon and CDS information             |
+|--required-tag   |input (optional)|Only transcripts whose `tag` attribute includes this tag (e.g. `MANE_Select`)|
+|--transcripts    |input (optional)|Only the transcripts listed in this file, whatever their gene_type and transcript_type|
+|--genome, --transcript-qc, --drop-failed-transcripts|input, output, flag (optional)|Check the transcripts' coding sequences, write a report and leave out the transcripts that fail (see [Transcript checks](#transcript-checks))|
 |--genomic-regions|output|A transformed version of the GFF3 entries, limited to transcripts, exons and CDS regions|
 |--regions-bed    |output (optional)|The positions where per-site allele numbers are needed (exons ± 2 bases; whole transcripts with `--include-intronic`) as a BED file. Can also be made from an existing `--genomic-regions` file.|
 

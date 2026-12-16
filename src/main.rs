@@ -17,6 +17,7 @@ mod observed;
 mod sample;
 mod scaling;
 mod seed;
+mod qc;
 mod transform;
 
 const VERSION: &'static str = env!("CARGO_PKG_VERSION");
@@ -423,6 +424,19 @@ fn main() -> Result<()> {
              .help("Exclude entrences from gff file that to no include the tag TAG")
              .takes_value(true)
              .multiple(true))
+        .arg(Arg::with_name("transcripts")
+             .long("transcripts")
+             .value_name("FILE")
+             .help("Only the transcripts with these IDs (the first word of each line; may be gzipped), from --gff3 or --genomic-regions. With --gff3 their gene_type and transcript_type are not checked and need not be there (--required-tag still applies), so any annotation can be used. How many were found is reported on STDERR")
+             .takes_value(true))
+        .arg(Arg::with_name("transcript-qc")
+             .long("transcript-qc")
+             .value_name("FILE")
+             .help("Check each transcript's coding sequence in --genome (start and stop codon, length a multiple of 3, no internal stop or N, CDS inside exons; non-canonical introns are counted) and write a table: transcript, chromosome, strand, cds_length, checks (pass or the failed checks), noncanonical_introns. With --gff3 or --genomic-regions, in any action")
+             .takes_value(true))
+        .arg(Arg::with_name("drop-failed-transcripts")
+             .long("drop-failed-transcripts")
+             .help("Leave out the transcripts that fail a check of --transcript-qc (needs --genome), in transform's output and in every other step"))
         .arg(Arg::with_name("loftee")
              .long("loftee")
              .help("Label putative loss-of-function mutations (nonsense, frameshift, splice site) high (HC) or low confidence (LC) with the filters of LOFTEE that gnomAD v4.1 applies: END_TRUNC (needs --gerp), SMALL_INTRON, 5UTR_SPLICE and 3UTR_SPLICE. possible_mutations and classify write the labels; the mutation types are unchanged"))
@@ -480,6 +494,12 @@ fn main() -> Result<()> {
            None
        }
     };
+    let transcript_ids = match matches.value_of("transcripts") {
+        Some(path) => Some(transform::read_transcript_ids(path)?),
+        None => None,
+    };
+    let transcript_report = matches.value_of("transcript-qc");
+    let drop_failed = matches.is_present("drop-failed-transcripts");
    
     //println!("{:#?}", required_tags);
     
@@ -539,7 +559,13 @@ fn main() -> Result<()> {
     // action=transform
     let regions = {
         if let Some(gff3) = matches.value_of("gff3") {
-            let regions = transform::transform_gff3_annotations(gff3, id, required_tags)?;
+            let selection = transform::TranscriptSelection {
+                id,
+                required_tags,
+                transcripts: transcript_ids.as_ref(),
+            };
+            let regions = transform::transform_gff3_annotations(gff3, &selection)?;
+            let regions = qc::transcript_qc(regions, transcript_report, drop_failed, &ref_genome)?;
             if let Some(regions_file) = matches.value_of("genomic-regions") {
                 transform::write_sequence_annotations_to_file(regions_file, &regions)?;
             }
@@ -552,13 +578,24 @@ fn main() -> Result<()> {
             }
             Some(regions)
         } else if let Some(regions_file) = matches.value_of("genomic-regions") {
-            let regions = mutexpect::read_sequence_annotations_from_file(regions_file, id)?;
+            let mut regions = mutexpect::read_sequence_annotations_from_file(regions_file, id)?;
+            if let Some(listed) = &transcript_ids {
+                let found = regions.iter().map(|r| r.name.clone()).collect();
+                regions.retain(|r| listed.contains(&r.name));
+                transform::report_listed(listed, &found, regions.len(), "");
+            }
+            let regions = qc::transcript_qc(regions, transcript_report, drop_failed, &ref_genome)?;
             if matches.value_of("action") == Some("transform") {
-                // only the BED file is left to do
-                let bed = matches.value_of("regions-bed").ok_or_else(|| {
-                    anyhow::anyhow!("--action transform needs --gff3 (or --genomic-regions with --regions-bed)")
-                })?;
-                NeededSites::from_annotations(&regions, include_intronic).write_bed(bed)?;
+                // only the BED file (and the transcript checks) are left to do
+                match matches.value_of("regions-bed") {
+                    Some(bed) => NeededSites::from_annotations(&regions, include_intronic).write_bed(bed)?,
+                    None if transcript_report.is_some() => {}
+                    None => {
+                        return Err(anyhow::anyhow!(
+                            "--action transform needs --gff3 (or --genomic-regions with --regions-bed or --transcript-qc)"
+                        ))
+                    }
+                }
                 return Ok(());
             }
             Some(regions)

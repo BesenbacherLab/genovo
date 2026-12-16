@@ -1,5 +1,6 @@
+use std::collections::HashSet;
 use std::convert::TryInto;
-use std::io::{BufReader, BufWriter, Write};
+use std::io::{BufRead, BufReader, BufWriter, Write};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -21,20 +22,145 @@ struct GFF3Record {
     attributes: Option<String>,
 }
 
+/// Which transcripts of a GFF3 file transform keeps.
+#[derive(Default)]
+pub struct TranscriptSelection<'a> {
+    /// `--id`: only this transcript (kept even without CDS).
+    pub id: Option<&'a str>,
+    /// `--required-tag`: transcripts that have all these tags.
+    pub required_tags: Option<Vec<&'a str>>,
+    /// `--transcripts`: exactly the listed transcripts (by their ID), whatever
+    /// their gene_type and transcript_type, which then need not be there.
+    pub transcripts: Option<&'a HashSet<String>>,
+}
+
+/// The transcript whose rows are being read.
+struct Current {
+    name: String,
+    chr: String,
+    range: Interval,
+    strand: Strand,
+    exons: Vec<Interval>,
+    cdss: Vec<CDS>,
+}
+
+impl Current {
+    fn new(name: &str, row: &GFF3Record) -> Result<Self> {
+        Ok(Current {
+            name: name.to_string(),
+            chr: row.seq_id.clone(),
+            range: Interval::new(row.start - 1, row.end)?, // from 1-based to 0-based. End-exclusive
+            strand: row.strand.try_into()?,
+            exons: Vec::new(),
+            cdss: Vec::new(),
+        })
+    }
+
+    /// Add an exon or CDS row (`kind`), which must belong to this transcript.
+    fn add(&mut self, kind: &str, row: &GFF3Record, id: &str, parent: &str) -> Result<()> {
+        if parent != self.name {
+            return Err(anyhow::anyhow!(
+                "The gff3 file is not an ordered tree structure: {} {} has parent {}",
+                if kind == "exon" { "Exon" } else { "CDS" },
+                id,
+                parent
+            ));
+        }
+        let range = Interval::new(row.start - 1, row.end)?;
+        if kind == "exon" {
+            self.exons.push(range);
+        } else {
+            let phase: Phase = row
+                .phase
+                .try_into()
+                .context("CDS region without a proper phase")?;
+            self.cdss.push(CDS::new(range, phase));
+        }
+        Ok(())
+    }
+}
+
+/// The annotation of a finished transcript, if it is kept: with `--id` the
+/// transcript of that ID, otherwise every transcript with a CDS.
+fn finish(current: Option<Current>, id: Option<&str>, without_cds: &mut usize) -> Option<SeqAnnotation> {
+    let mut c = current?;
+    match id {
+        Some(id) if id != c.name => return None,
+        None if c.cdss.is_empty() => {
+            // Ignore transcripts with no CDS
+            *without_cds += 1;
+            return None;
+        }
+        _ => {}
+    }
+    c.cdss.sort();
+    c.exons.sort();
+    Some(SeqAnnotation::new(c.name, c.chr, c.range, c.strand, c.exons, c.cdss))
+}
+
+/// Whether a row's `tag` attribute has all required tags.
+fn has_tags(attributes: &str, required_tags: &Option<Vec<&str>>) -> bool {
+    match required_tags {
+        None => true,
+        Some(req_tags) => match get_attribute(attributes, "tag") {
+            Some(tag) => {
+                let tags: Vec<&str> = tag.split(',').collect();
+                req_tags.iter().all(|req_tag| tags.contains(req_tag))
+            }
+            None => false,
+        },
+    }
+}
+
+/// The transcript IDs of a `--transcripts` file: the first word of each line
+/// (empty lines and text after a '#' are ignored).
+pub fn read_transcript_ids(path: &str) -> Result<HashSet<String>> {
+    let reader = get_reader(path).with_context(|| format!("failed to open file {} for reading", path))?;
+    let mut ids = HashSet::new();
+    for line in BufReader::new(reader).lines() {
+        let line = line.with_context(|| format!("failed to read {}", path))?;
+        let content = line.split('#').next().unwrap_or("");
+        if let Some(id) = content.split_whitespace().next() {
+            ids.insert(id.to_string());
+        }
+    }
+    if ids.is_empty() {
+        return Err(anyhow::anyhow!("no transcript IDs in --transcripts file {}", path));
+    }
+    Ok(ids)
+}
+
+/// Report on STDERR how many of the `--transcripts` were found.
+pub fn report_listed(listed: &HashSet<String>, found: &HashSet<String>, kept: usize, details: &str) {
+    let mut missing: Vec<&String> = listed.iter().filter(|id| !found.contains(*id)).collect();
+    missing.sort();
+    let examples: Vec<&str> = missing.iter().take(5).map(|s| s.as_str()).collect();
+    eprintln!(
+        "[INFO] --transcripts: {} of {} listed transcripts kept{}; {} not found{}",
+        kept,
+        listed.len(),
+        details,
+        missing.len(),
+        if missing.is_empty() {
+            String::new()
+        } else {
+            format!(" (e.g. {})", examples.join(", "))
+        }
+    );
+}
+
 pub fn transform_gff3_annotations(
     annotations_file: &str,
-    filter_for_id: Option<&str>,
-    required_tags: Option<Vec<&str>>,
+    selection: &TranscriptSelection,
 ) -> Result<Vec<SeqAnnotation>> {
     let mut result = Vec::new();
-
-    // dummy initialization values
-    let mut current_entity_name = String::new();
-    let mut current_chromosome = String::new();
-    let mut current_range = Interval::new(0, 1).expect("hardcoded");
-    let mut current_strand = Strand::Plus;
-    let mut current_exons = Vec::new();
-    let mut current_cdss = Vec::new();
+    let mut current: Option<Current> = None;
+    // With --transcripts: the ID of the last transcript row (kept or not) and
+    // the counts for the report.
+    let mut last_transcript = String::new();
+    let mut found = HashSet::new();
+    let mut without_tags = 0;
+    let mut without_cds = 0;
 
     let reader = get_reader(annotations_file)
         .with_context(|| format!("failed to open file {} for reading", annotations_file))?;
@@ -46,123 +172,96 @@ pub fn transform_gff3_annotations(
         .from_reader(buf_reader);
     for row_result in csv_reader.deserialize() {
         let row: GFF3Record = row_result?;
-        let attributes = row.attributes.context("Missing attributes in GFF3 file")?;
-        if row.seq_type.as_str() == "gene" {
-            continue
+        let attributes = row.attributes.as_deref().context("Missing attributes in GFF3 file")?;
+        let kind = row.seq_type.as_str();
+        if kind == "gene" {
+            continue;
         }
-        let transcript_type = get_attribute(&attributes, "transcript_type").context("missing transcript_type attribute")?;
-        let gene_type = get_attribute(&attributes, "gene_type").context("missing gene_type attribute")?;
-        //println!("attributes, {}", attributes);
+        if let Some(listed) = selection.transcripts {
+            // Select by ID: the listed transcripts and their exons and CDS.
+            match kind {
+                "transcript" => {
+                    if let Some(anno) = finish(current.take(), selection.id, &mut without_cds) {
+                        result.push(anno);
+                    }
+                    let id = get_attribute(attributes, "ID").context("missing ID attribute")?;
+                    last_transcript = id.to_string();
+                    if listed.contains(id) {
+                        found.insert(id.to_string());
+                        if has_tags(attributes, &selection.required_tags) {
+                            current = Some(Current::new(id, &row)?);
+                        } else {
+                            without_tags += 1;
+                        }
+                    }
+                }
+                "exon" | "CDS" => {
+                    let id = get_attribute(attributes, "ID").context("missing ID attribute")?;
+                    let parent = get_attribute(attributes, "Parent").context("missing Parent attribute")?;
+                    match current.as_mut() {
+                        Some(c) if parent == c.name => c.add(kind, &row, id, parent)?,
+                        _ if parent != last_transcript && listed.contains(parent) => {
+                            return Err(anyhow::anyhow!(
+                                "The gff3 file is not an ordered tree structure: {} {} has parent {}",
+                                kind,
+                                id,
+                                parent
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        let transcript_type = get_attribute(attributes, "transcript_type").context("missing transcript_type attribute")?;
+        let gene_type = get_attribute(attributes, "gene_type").context("missing gene_type attribute")?;
         if transcript_type != "protein_coding" || gene_type != "protein_coding" {
             continue;
         }
-        if let Some(ref req_tags) = required_tags {
-            if let Some(tag) = get_attribute(&attributes, "tag") {
-                let mut skip = false;
-                let tags: Vec<&str> = tag.split(',').collect();
-                for req_tag in req_tags {
-                    if !tags.contains(&req_tag){
-                        //println!("skip {:#?} {:#?} ", tags, req_tag);
-                        skip = true;
-                        continue
-                    }
-                }
-                if skip {
-                    continue
-                }
-            } else {
-                continue
-            }
-        };
-        //println!("attributes, {}", attributes);
-        match row.seq_type.as_str() {
+        if !has_tags(attributes, &selection.required_tags) {
+            continue;
+        }
+        match kind {
             "transcript" => {
-                if current_entity_name != "" {
-                    current_cdss.sort();
-                    current_exons.sort();
-                    
-                    // if we have a previous transcript (or the transcript that we filter_for_id
-                    let anno = SeqAnnotation::new(
-                        current_entity_name.clone(),
-                        current_chromosome,
-                        current_range,
-                        current_strand,
-                        current_exons.clone(),
-                        current_cdss.clone(),
-                    );
-                    if let Some(id) = filter_for_id {
-                        if id == current_entity_name {
-                            result.push(anno);
-                        }
-                    } else {
-                        // Ignore genes with no CDS:
-                        if current_cdss.len() != 0 {
-                            result.push(anno);
-                        }
+                if let Some(anno) = finish(current.take(), selection.id, &mut without_cds) {
+                    result.push(anno);
+                }
+                let id = get_attribute(attributes, "ID").context("missing ID attribute")?;
+                current = Some(Current::new(id, &row)?);
+            }
+            "exon" | "CDS" => {
+                let id = get_attribute(attributes, "ID").context("missing ID attribute in GFF3 file")?;
+                let parent = get_attribute(attributes, "Parent").context("missing Parent attribute in GFF3 file")?;
+                match current.as_mut() {
+                    Some(c) => c.add(kind, &row, id, parent)?,
+                    None => {
+                        return Err(anyhow::anyhow!(
+                            "The gff3 file is not an ordered tree structure: {} {} has parent {}",
+                            kind,
+                            id,
+                            parent
+                        ))
                     }
                 }
-                current_entity_name = get_attribute(&attributes, "ID")
-                    .context("missing ID attribute")?
-                    .to_string();
-                current_chromosome = row.seq_id;
-                current_range = Interval::new(row.start - 1, row.end)?; // from 1-based to 0-based. End-exclusive
-                current_strand = row.strand.try_into()?;
-                current_exons.clear();
-                current_cdss.clear();
-            }
-            "exon" => {
-                let id = get_attribute(&attributes, "ID")
-                    .context("missing ID attribute in GFF3 file")?;
-                let parent = get_attribute(&attributes, "Parent")
-                    .context("missing Parent attribute in GFF3 file")?;
-                if parent != current_entity_name {
-                    return Err(anyhow::anyhow!(
-                        "The gff3 file is not an ordered tree structure: Exon {} has parent {}",
-                        id,
-                        parent
-                    ));
-                }
-                current_exons.push(Interval::new(row.start - 1, row.end)?);
-            }
-            "CDS" => {
-                let id = get_attribute(&attributes, "ID").context("missing ID attribute")?;
-                let parent =
-                    get_attribute(&attributes, "Parent").context("missing Parent attribute")?;
-                if parent != current_entity_name {
-                    return Err(anyhow::anyhow!(
-                        "The gff3 file is not an ordered tree structure: CDS {} has parent {}",
-                        id,
-                        parent
-                    ));
-                }
-                let phase: Phase = row
-                    .phase
-                    .try_into()
-                    .context("CDS region without a proper phase")?;
-                current_cdss.push(CDS::new(Interval::new(row.start - 1, row.end)?, phase));
             }
             _ => {}
         }
     }
     // finish off the last entry
-    current_cdss.sort();
-    current_exons.sort();
-    if current_entity_name != "" {
-        //if we have a previous transcript
-        if let Some(id) = filter_for_id {
-            if id != current_entity_name {
-                return Ok(result);
-            }
-        }
-        let anno = SeqAnnotation::new(
-            current_entity_name,
-            current_chromosome,
-            current_range,
-            current_strand,
-            current_exons,
-            current_cdss,
-        );
+    if let Some(anno) = finish(current.take(), selection.id, &mut without_cds) {
         result.push(anno);
+    }
+    if let Some(listed) = selection.transcripts {
+        let mut details = String::new();
+        if without_tags > 0 {
+            details.push_str(&format!(", {} without the required tags", without_tags));
+        }
+        if without_cds > 0 {
+            details.push_str(&format!(", {} without CDS", without_cds));
+        }
+        report_listed(listed, &found, result.len(), &details);
     }
 
     Ok(result)
@@ -247,7 +346,7 @@ chr2	test	CDS	38	40	.	+	1	bla=bla;Parent=transcript2;ID=cds3;gene_type=protein_c
         fd.write_all(anno_str.as_bytes()).unwrap();
         drop(fd);
 
-        let annos = transform_gff3_annotations(file, None, None).unwrap();
+        let annos = transform_gff3_annotations(file, &TranscriptSelection::default()).unwrap();
         assert_eq!(annos.len(), 2);
         let a = &annos[0];
         assert_eq!(a.name, "transcript1");
@@ -274,6 +373,37 @@ chr2	test	CDS	38	40	.	+	1	bla=bla;Parent=transcript2;ID=cds3;gene_type=protein_c
         assert_eq!(a.coding_sequences[0].phase, Phase::Two);
         assert_eq!(a.coding_sequences[1].range, Interval::new(37, 40).unwrap());
         assert_eq!(a.coding_sequences[1].phase, Phase::One);
+    }
+
+    #[test]
+    fn transcripts_without_cds_are_left_out_also_at_the_end() {
+        let file = "/tmp/unit_test.transform_no_cds.gff3";
+        let types = "gene_type=protein_coding;transcript_type=protein_coding";
+        let text = format!(
+            "chr1\tt\ttranscript\t10\t90\t.\t+\t.\tID=t1;{types}\n\
+             chr1\tt\texon\t20\t30\t.\t+\t.\tID=e1;Parent=t1;{types}\n\
+             chr1\tt\tCDS\t20\t28\t.\t+\t0\tID=c1;Parent=t1;{types}\n\
+             chr1\tt\ttranscript\t10\t90\t.\t+\t.\tID=t2;{types}\n\
+             chr1\tt\texon\t20\t30\t.\t+\t.\tID=e2;Parent=t2;{types}\n",
+            types = types
+        );
+        std::fs::write(file, text).unwrap();
+        let annos = transform_gff3_annotations(file, &TranscriptSelection::default()).unwrap();
+        assert_eq!(annos.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), vec!["t1"]);
+        // with --id, a transcript is kept even without CDS (as before)
+        let selection = TranscriptSelection { id: Some("t2"), ..Default::default() };
+        let annos = transform_gff3_annotations(file, &selection).unwrap();
+        assert_eq!(annos.len(), 1);
+        assert!(annos[0].coding_sequences.is_empty());
+    }
+
+    #[test]
+    fn required_tags() {
+        let tags = Some(vec!["basic", "CCDS"]);
+        assert!(has_tags("ID=t;tag=basic,CCDS,MANE_Select", &tags));
+        assert!(!has_tags("ID=t;tag=basic", &tags));
+        assert!(!has_tags("ID=t", &tags));
+        assert!(has_tags("ID=t", &None));
     }
 
     #[test]
